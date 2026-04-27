@@ -1,0 +1,822 @@
+// GFRC Doc Gen — Main Application Page with Backend API Integration
+// Design: Refined Professional Dark — Dark sidebar (#1C2333) + white content + amber (#F59E0B) accents
+// API: All document generation calls go through backend tRPC
+
+import { useState, useRef, useCallback, useEffect } from 'react';
+import { toast } from 'sonner';
+import {
+  FileText,
+  Wrench,
+  ClipboardCheck,
+  AlertTriangle,
+  Upload,
+  X,
+  Download,
+  Copy,
+  RefreshCw,
+  ChevronRight,
+  CheckCircle2,
+  Loader2,
+  AlertCircle,
+  FileImage,
+  FileType,
+  Building2,
+  Eye,
+  Info
+} from 'lucide-react';
+import { trpc } from '@/lib/trpc';
+import { downloadAsPdf, copyToClipboard } from '@/lib/pdfExport';
+
+// ─── Types ──────────────────────────────────────────────────────────────────
+
+type DocumentType = 'materials' | 'method' | 'itr' | 'risk';
+type DocStatus = 'idle' | 'generating' | 'complete' | 'error';
+
+interface DocState {
+  status: DocStatus;
+  html: string | null;
+  error: string | null;
+}
+
+interface DocConfig {
+  id: DocumentType;
+  title: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  description: string;
+  color: string;
+}
+
+// ─── Document Configuration ─────────────────────────────────────────────────
+
+const DOC_CONFIGS: DocConfig[] = [
+  {
+    id: 'materials',
+    title: 'Materials Datasheet',
+    subtitle: 'Mix components & technical specs',
+    icon: <FileText size={20} />,
+    description: 'GFRC mix components, technical specifications, compliance standards, and supplier references.',
+    color: 'text-blue-600'
+  },
+  {
+    id: 'method',
+    title: 'Method Statement',
+    subtitle: 'Step-by-step construction methodology',
+    icon: <Wrench size={20} />,
+    description: 'Surface preparation, mix design, spraying process, curing, installation, and QC checkpoints.',
+    color: 'text-emerald-600'
+  },
+  {
+    id: 'itr',
+    title: 'Inspection & Test Report',
+    subtitle: 'Structured QC checklist',
+    icon: <ClipboardCheck size={20} />,
+    description: 'Panel ID, dimensional tolerances, visual inspection, test results, and sign-off section.',
+    color: 'text-violet-600'
+  },
+  {
+    id: 'risk',
+    title: 'Risk Assessment',
+    subtitle: 'GFRC-specific risk register',
+    icon: <AlertTriangle size={20} />,
+    description: 'Risk register covering silica dust, working at height, panel lifting, curing chemicals, and more.',
+    color: 'text-amber-600'
+  }
+];
+
+// ─── Status Badge ────────────────────────────────────────────────────────────
+
+function StatusBadge({ status }: { status: DocStatus }) {
+  const configs = {
+    idle: { label: 'Ready', className: 'gfrc-status-idle', icon: null },
+    generating: { label: 'Generating...', className: 'gfrc-status-generating', icon: <Loader2 size={11} className="animate-spin" /> },
+    complete: { label: 'Complete', className: 'gfrc-status-complete', icon: <CheckCircle2 size={11} /> },
+    error: { label: 'Error', className: 'gfrc-status-error', icon: <AlertCircle size={11} /> }
+  };
+  const { label, className, icon } = configs[status];
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${className}`}>
+      {icon}{label}
+    </span>
+  );
+}
+
+// ─── File Icon ───────────────────────────────────────────────────────────────
+
+function FileIcon({ type }: { type: string }) {
+  if (type.startsWith('image/')) return <FileImage size={16} className="text-blue-500" />;
+  if (type === 'application/pdf') return <FileType size={16} className="text-red-500" />;
+  return <FileText size={16} className="text-slate-500" />;
+}
+
+// ─── Document Card ───────────────────────────────────────────────────────────
+
+interface DocCardProps {
+  config: DocConfig;
+  docState: DocState;
+  onGenerate: () => void;
+  onDownload: () => void;
+  onCopy: () => void;
+  onViewOutput: () => void;
+  isActive: boolean;
+  isGenerating: boolean;
+}
+
+function DocCard({ config, docState, onGenerate, onDownload, onCopy, onViewOutput, isActive, isGenerating }: DocCardProps) {
+  const { status } = docState;
+
+  return (
+    <div
+      className={`gfrc-card p-5 flex flex-col gap-3 ${isActive ? 'ring-2 ring-amber-400' : ''}`}
+      style={{ fontFamily: 'Inter, sans-serif' }}
+    >
+      {/* Card Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className={`mt-0.5 ${config.color}`}>
+            {config.icon}
+          </div>
+          <div>
+            <h3 className="font-semibold text-sm text-slate-800" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 600 }}>
+              {config.title}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">{config.subtitle}</p>
+          </div>
+        </div>
+        <StatusBadge status={status} />
+      </div>
+
+      {/* Description */}
+      <p className="text-xs text-slate-500 leading-relaxed">{config.description}</p>
+
+      {/* Error message */}
+      {status === 'error' && docState.error && (
+        <div className="flex items-start gap-2 p-2.5 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+          <AlertCircle size={13} className="mt-0.5 flex-shrink-0" />
+          <span>{docState.error}</span>
+        </div>
+      )}
+
+      {/* Shimmer loading */}
+      {status === 'generating' && (
+        <div className="space-y-2">
+          <div className="gfrc-shimmer h-3 rounded w-full" />
+          <div className="gfrc-shimmer h-3 rounded w-4/5" />
+          <div className="gfrc-shimmer h-3 rounded w-3/5" />
+        </div>
+      )}
+
+      {/* Actions */}
+      <div className="flex items-center gap-2 mt-auto pt-1">
+        <button
+          onClick={onGenerate}
+          disabled={isGenerating}
+          className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded text-xs font-semibold transition-all duration-150
+            bg-slate-800 text-white hover:bg-amber-500 hover:text-slate-900 disabled:opacity-50 disabled:cursor-not-allowed"
+          style={{ fontFamily: 'Barlow, sans-serif' }}
+        >
+          {status === 'generating' ? (
+            <><Loader2 size={12} className="animate-spin" /> Generating...</>
+          ) : status === 'complete' ? (
+            <><RefreshCw size={12} /> Regenerate</>
+          ) : (
+            <><ChevronRight size={12} /> Generate</>
+          )}
+        </button>
+
+        {status === 'complete' && (
+          <>
+            <button
+              onClick={onViewOutput}
+              className="flex items-center gap-1 px-2.5 py-2 rounded text-xs font-medium border border-slate-200 text-slate-600 hover:border-amber-400 hover:text-amber-600 transition-all duration-150"
+              title="View document"
+            >
+              <Eye size={13} />
+            </button>
+            <button
+              onClick={onDownload}
+              className="flex items-center gap-1 px-2.5 py-2 rounded text-xs font-medium border border-slate-200 text-slate-600 hover:border-amber-400 hover:text-amber-600 transition-all duration-150"
+              title="Download as PDF"
+            >
+              <Download size={13} />
+            </button>
+            <button
+              onClick={onCopy}
+              className="flex items-center gap-1 px-2.5 py-2 rounded text-xs font-medium border border-slate-200 text-slate-600 hover:border-amber-400 hover:text-amber-600 transition-all duration-150"
+              title="Copy to clipboard"
+            >
+              <Copy size={13} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Output Panel ────────────────────────────────────────────────────────────
+
+interface OutputPanelProps {
+  activeDoc: DocumentType | null;
+  docStates: Record<DocumentType, DocState>;
+  projectName: string;
+  onClose: () => void;
+  onDownload: (type: DocumentType) => void;
+  onCopy: (type: DocumentType) => void;
+}
+
+function OutputPanel({ activeDoc, docStates, projectName, onClose, onDownload, onCopy }: OutputPanelProps) {
+  const [activeTab, setActiveTab] = useState<DocumentType | null>(activeDoc);
+
+  // Update tab when activeDoc changes (use useEffect to avoid render-phase setState)
+  useEffect(() => {
+    if (activeDoc) setActiveTab(activeDoc);
+  }, [activeDoc]);
+
+  const completedDocs = DOC_CONFIGS.filter(d => docStates[d.id].status === 'complete');
+
+  if (completedDocs.length === 0) return null;
+
+  const currentTab = activeTab && docStates[activeTab].status === 'complete' ? activeTab : completedDocs[0].id;
+  const currentDoc = docStates[currentTab];
+
+  return (
+    <div className="gfrc-fade-in bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+      {/* Panel Header */}
+      <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-center gap-2">
+          <FileText size={15} className="text-amber-500" />
+          <span className="text-sm font-semibold text-slate-700" style={{ fontFamily: 'Barlow, sans-serif' }}>
+            Generated Documents
+          </span>
+          <span className="text-xs text-slate-400">— {projectName || 'GFRC Project'}</span>
+        </div>
+        <button
+          onClick={onClose}
+          className="p-1 rounded text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition-colors"
+        >
+          <X size={15} />
+        </button>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex border-b border-slate-200 overflow-x-auto">
+        {completedDocs.map(doc => (
+          <button
+            key={doc.id}
+            onClick={() => setActiveTab(doc.id)}
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 transition-all duration-150 ${
+              currentTab === doc.id
+                ? 'border-amber-400 text-amber-600 bg-amber-50/50'
+                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50'
+            }`}
+            style={{ fontFamily: 'Barlow, sans-serif' }}
+          >
+            <span className={doc.color}>{doc.icon}</span>
+            {doc.title}
+          </button>
+        ))}
+      </div>
+
+      {/* Document Actions Bar */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-100">
+        <span className="text-xs text-slate-500">
+          {DOC_CONFIGS.find(d => d.id === currentTab)?.subtitle}
+        </span>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <button
+            onClick={() => onDownload(currentTab)}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-2 rounded text-xs font-medium bg-slate-800 text-white active:bg-amber-500 active:text-slate-900 transition-all duration-150"
+            style={{ fontFamily: 'Barlow, sans-serif' }}
+          >
+            <Download size={12} /> Download PDF
+          </button>
+          <button
+            onClick={() => onCopy(currentTab)}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-2 rounded text-xs font-medium border border-slate-200 text-slate-600 active:border-amber-400 active:text-amber-600 transition-all duration-150"
+            style={{ fontFamily: 'Barlow, sans-serif' }}
+          >
+            <Copy size={12} /> Copy
+          </button>
+        </div>
+      </div>
+
+      {/* Document Content */}
+      <div className="p-4 sm:p-6 max-h-[60vh] sm:max-h-[70vh] overflow-y-auto">
+        {currentDoc.html && (
+          <div
+            className="gfrc-doc-output gfrc-fade-in"
+            dangerouslySetInnerHTML={{ __html: currentDoc.html }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main App ────────────────────────────────────────────────────────────────
+
+export default function Home() {
+  // Project info
+  const [projectName, setProjectName] = useState('');
+  const [clientName, setClientName] = useState('');
+
+  // File upload
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Document states
+  const [docStates, setDocStates] = useState<Record<DocumentType, DocState>>({
+    materials: { status: 'idle', html: null, error: null },
+    method: { status: 'idle', html: null, error: null },
+    itr: { status: 'idle', html: null, error: null },
+    risk: { status: 'idle', html: null, error: null }
+  });
+
+  // Output panel
+  const [activeOutputDoc, setActiveOutputDoc] = useState<DocumentType | null>(null);
+  const [showOutputPanel, setShowOutputPanel] = useState(false);
+
+  // tRPC mutation for document generation
+  const generateMutation = trpc.gfrc.generateDocument.useMutation();
+
+  // ─── File Handling ─────────────────────────────────────────────────────────
+
+  const ACCEPTED_TYPES = [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/msword',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'text/plain'
+  ];
+
+  const handleFile = useCallback((file: File) => {
+    if (!ACCEPTED_TYPES.includes(file.type) && !file.name.endsWith('.docx') && !file.name.endsWith('.doc')) {
+      toast.error('Unsupported file type. Please upload a PDF, DOCX, or image file.');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      toast.error('File too large. Maximum size is 20MB.');
+      return;
+    }
+    setUploadedFile(file);
+    toast.success(`File "${file.name}" uploaded successfully.`);
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  }, [handleFile]);
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(true);
+  }, []);
+
+  const handleDragLeave = useCallback(() => {
+    setIsDragOver(false);
+  }, []);
+
+  const handleFileInput = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) handleFile(file);
+  }, [handleFile]);
+
+  const removeFile = useCallback(() => {
+    setUploadedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, []);
+
+  // ─── Document Generation ───────────────────────────────────────────────────
+
+  const handleGenerate = useCallback(async (docType: DocumentType) => {
+    setDocStates(prev => ({
+      ...prev,
+      [docType]: { status: 'generating', html: null, error: null }
+    }));
+
+    try {
+      // Read file content if present
+      let fileContent: string | undefined;
+      if (uploadedFile) {
+        fileContent = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = reader.result;
+            if (typeof result === 'string') {
+              resolve(result);
+            } else if (result instanceof ArrayBuffer) {
+              const bytes = new Uint8Array(result);
+              let binaryString = '';
+              for (let i = 0; i < bytes.length; i++) {
+                binaryString += String.fromCharCode(bytes[i]);
+              }
+              resolve(btoa(binaryString));
+            } else {
+              reject(new Error('Failed to read file'));
+            }
+          };
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(uploadedFile);
+        });
+      }
+
+      const result = await generateMutation.mutateAsync({
+        documentType: docType,
+        projectName: projectName || undefined,
+        clientName: clientName || undefined,
+        fileContent,
+        fileName: uploadedFile?.name,
+      });
+
+      setDocStates(prev => ({
+        ...prev,
+        [docType]: { status: 'complete', html: result.html, error: null }
+      }));
+      setActiveOutputDoc(docType);
+      setShowOutputPanel(true);
+      toast.success(`${DOC_CONFIGS.find(d => d.id === docType)?.title} generated successfully.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'An unexpected error occurred.';
+      setDocStates(prev => ({
+        ...prev,
+        [docType]: { status: 'error', html: null, error: message }
+      }));
+      toast.error(`Generation failed: ${message}`);
+    }
+  }, [uploadedFile, projectName, clientName, generateMutation]);
+
+  const handleDownload = useCallback(async (docType: DocumentType) => {
+    const state = docStates[docType];
+    if (!state.html) return;
+    const config = DOC_CONFIGS.find(d => d.id === docType)!;
+    try {
+      await downloadAsPdf(state.html, config.title, projectName);
+    } catch (error) {
+      console.error('Download error:', error);
+    }
+  }, [docStates, projectName]);
+
+  const handleCopy = useCallback(async (docType: DocumentType) => {
+    const state = docStates[docType];
+    if (!state.html) return;
+    await copyToClipboard(state.html);
+    toast.success('Document copied to clipboard.');
+  }, [docStates]);
+
+  const handleViewOutput = useCallback((docType: DocumentType) => {
+    setActiveOutputDoc(docType);
+    setShowOutputPanel(true);
+    setTimeout(() => {
+      document.getElementById('output-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 100);
+  }, []);
+
+  const completedCount = Object.values(docStates).filter(d => d.status === 'complete').length;
+  const isAnyGenerating = Object.values(docStates).some(d => d.status === 'generating') || generateMutation.isPending;
+
+  const handleGenerateAll = useCallback(async () => {
+    const docTypes: DocumentType[] = ['materials', 'method', 'itr', 'risk'];
+    for (const docType of docTypes) {
+      await handleGenerate(docType);
+    }
+  }, [handleGenerate]);
+
+  // ─── Render ────────────────────────────────────────────────────────────────
+
+  return (
+    <div className="flex h-screen overflow-hidden" style={{ fontFamily: 'Inter, sans-serif' }}>
+
+      {/* ── Sidebar ─────────────────────────────────────────────────────────── */}
+      <aside
+        className="gfrc-sidebar w-64 flex-shrink-0 flex flex-col h-full overflow-y-auto"
+        style={{ fontFamily: 'Inter, sans-serif' }}
+      >
+        {/* Logo */}
+        <div className="px-5 pt-6 pb-5 border-b border-white/10">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded bg-amber-500 flex items-center justify-center flex-shrink-0">
+              <Building2 size={16} className="text-slate-900" />
+            </div>
+            <div>
+              <div className="text-white font-bold text-sm leading-tight" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 700 }}>
+                GFRC Doc Gen
+              </div>
+              <div className="text-white/40 text-xs">Construction Documents</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation Labels */}
+        <div className="px-5 pt-5 pb-2">
+          <span className="text-white/30 text-xs font-semibold uppercase tracking-widest" style={{ fontFamily: 'Barlow, sans-serif' }}>
+            Documents
+          </span>
+        </div>
+
+        {/* Doc Nav Items */}
+        <nav className="px-3 space-y-0.5">
+          {DOC_CONFIGS.map(doc => {
+            const state = docStates[doc.id];
+            return (
+              <button
+                key={doc.id}
+                onClick={() => {
+                  if (state.status === 'complete') {
+                    setActiveOutputDoc(doc.id);
+                    setShowOutputPanel(true);
+                    setTimeout(() => {
+                      document.getElementById('output-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 100);
+                  }
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded text-left transition-all duration-150 group
+                  ${state.status === 'complete' && activeOutputDoc === doc.id && showOutputPanel
+                    ? 'bg-amber-500/20 text-amber-300 gfrc-amber-border-left'
+                    : 'text-white/60 hover:text-white/90 hover:bg-white/5'
+                  }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className={`${state.status === 'complete' ? 'text-amber-400' : 'text-white/30'}`}>
+                    {doc.icon}
+                  </span>
+                  <span className="text-xs font-medium truncate">{doc.title}</span>
+                </div>
+                {state.status === 'complete' && (
+                  <CheckCircle2 size={12} className="text-emerald-400 flex-shrink-0" />
+                )}
+                {state.status === 'generating' && (
+                  <Loader2 size={12} className="text-amber-400 animate-spin flex-shrink-0" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Progress */}
+        {completedCount > 0 && (
+          <div className="mx-3 mt-4 p-3 rounded bg-white/5 border border-white/10">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-white/50 text-xs">Progress</span>
+              <span className="text-amber-400 text-xs font-semibold">{completedCount}/4</span>
+            </div>
+            <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-400 rounded-full transition-all duration-500"
+                style={{ width: `${(completedCount / 4) * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Spacer */}
+        <div className="flex-1" />
+
+        {/* Info */}
+        <div className="p-4 border-t border-white/10">
+          <p className="text-white/40 text-xs leading-relaxed">
+            <strong className="text-white/60">Powered by:</strong> Claude API (backend) — Your data is never stored or shared.
+          </p>
+        </div>
+      </aside>
+
+      {/* ── Main Content ─────────────────────────────────────────────────────── */}
+      <main className="flex-1 overflow-y-auto bg-slate-50">
+        {/* Top Bar */}
+        <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between">
+          <div>
+            <h1 className="text-base font-bold text-slate-800" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 700 }}>
+              Document Generator
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">Upload a specification and generate GFRC construction documents</p>
+          </div>
+          {completedCount > 0 && (
+            <div className="flex items-center gap-1.5 text-xs text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200">
+              <CheckCircle2 size={12} />
+              {completedCount} document{completedCount !== 1 ? 's' : ''} generated
+            </div>
+          )}
+        </div>
+
+        <div className="p-6 space-y-6">
+
+          {/* ── Project Setup Card ─────────────────────────────────────────── */}
+          <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center gap-2">
+              <div className="w-1 h-4 bg-amber-400 rounded-full" />
+              <h2 className="text-sm font-semibold text-slate-700" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 600 }}>
+                Project Setup
+              </h2>
+            </div>
+
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Project Info */}
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase tracking-wide" style={{ fontFamily: 'Barlow, sans-serif' }}>
+                    Project Name
+                  </label>
+                  <input
+                    type="text"
+                    value={projectName}
+                    onChange={e => setProjectName(e.target.value)}
+                    placeholder="e.g. City Centre Tower — GFRC Facade"
+                    className="w-full border border-slate-200 rounded px-3 py-2 text-sm text-slate-700 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-400/40 focus:border-amber-400 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase tracking-wide" style={{ fontFamily: 'Barlow, sans-serif' }}>
+                    Client Name
+                  </label>
+                  <input
+                    type="text"
+                    value={clientName}
+                    onChange={e => setClientName(e.target.value)}
+                    placeholder="e.g. Apex Developments Ltd"
+                    className="w-full border border-slate-200 rounded px-3 py-2 text-sm text-slate-700 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-400/40 focus:border-amber-400 transition-all"
+                  />
+                </div>
+
+                {/* Info note */}
+                <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-100 rounded text-xs text-amber-700">
+                  <Info size={13} className="mt-0.5 flex-shrink-0 text-amber-500" />
+                  <span>
+                    Upload a specification document for best results. Without a file, Claude will generate documents using industry-standard GFRC values.
+                  </span>
+                </div>
+              </div>
+
+              {/* File Upload */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase tracking-wide" style={{ fontFamily: 'Barlow, sans-serif' }}>
+                  Specification Document
+                </label>
+
+                {!uploadedFile ? (
+                  <div
+                    className={`gfrc-upload-zone p-6 flex flex-col items-center justify-center text-center cursor-pointer h-36 ${isDragOver ? 'drag-over' : ''}`}
+                    onDrop={handleDrop}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Upload size={24} className={`mb-2 transition-colors ${isDragOver ? 'text-amber-500' : 'text-slate-300'}`} />
+                    <p className="text-sm font-medium text-slate-500">
+                      {isDragOver ? 'Drop to upload' : 'Drag & drop or click to upload'}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1">PDF, DOCX, JPG, PNG — max 20MB</p>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp,.txt"
+                      onChange={handleFileInput}
+                    />
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded p-4 bg-slate-50 h-36 flex flex-col justify-between">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded bg-white border border-slate-200 flex items-center justify-center flex-shrink-0">
+                        <FileIcon type={uploadedFile.type} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-slate-700 truncate">{uploadedFile.name}</p>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          {(uploadedFile.size / 1024).toFixed(0)} KB · {uploadedFile.type || 'Unknown type'}
+                        </p>
+                      </div>
+                      <button
+                        onClick={removeFile}
+                        className="text-slate-300 hover:text-red-400 transition-colors p-1"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-emerald-600">
+                      <CheckCircle2 size={12} />
+                      File ready for processing
+                    </div>
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
+                      className="text-xs text-slate-400 hover:text-amber-500 transition-colors text-left mt-1"
+                    >
+                      Replace file
+                    </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp,.txt"
+                      onChange={handleFileInput}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* ── Document Generation Cards ──────────────────────────────────── */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-1 h-4 bg-amber-400 rounded-full" />
+                <h2 className="text-sm font-semibold text-slate-700" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 600 }}>
+                  Generate Documents
+                </h2>
+                <span className="text-xs text-slate-400 hidden sm:inline">— Each document is generated independently</span>
+              </div>
+              <button
+                onClick={handleGenerateAll}
+                disabled={isAnyGenerating}
+                className="flex items-center gap-2 px-4 py-2 rounded text-sm font-semibold transition-all duration-150
+                  bg-amber-500 text-slate-900 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                style={{ fontFamily: 'Barlow, sans-serif' }}
+              >
+                {isAnyGenerating ? (
+                  <><Loader2 size={14} className="animate-spin" /> Generating All...</>
+                ) : (
+                  <><ChevronRight size={14} /> Generate All</>  
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {DOC_CONFIGS.map(config => (
+                <DocCard
+                  key={config.id}
+                  config={config}
+                  docState={docStates[config.id]}
+                  onGenerate={() => handleGenerate(config.id)}
+                  onDownload={() => handleDownload(config.id)}
+                  onCopy={() => handleCopy(config.id)}
+                  onViewOutput={() => handleViewOutput(config.id)}
+                  isActive={activeOutputDoc === config.id && showOutputPanel}
+                  isGenerating={isAnyGenerating}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* ── Output Panel ───────────────────────────────────────────────── */}
+          {showOutputPanel && (
+            <div id="output-panel">
+              <OutputPanel
+                activeDoc={activeOutputDoc}
+                docStates={docStates}
+                projectName={projectName}
+                onClose={() => setShowOutputPanel(false)}
+                onDownload={handleDownload}
+                onCopy={handleCopy}
+              />
+            </div>
+          )}
+
+          {/* ── How It Works / Empty State ──────────────────────────────────────────────── */}
+          {!showOutputPanel && completedCount === 0 && (
+            <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center gap-2">
+                <div className="w-1 h-4 bg-slate-300 rounded-full" />
+                <h2 className="text-sm font-semibold text-slate-500" style={{ fontFamily: 'Barlow, sans-serif', fontWeight: 600 }}>
+                  How It Works
+                </h2>
+              </div>
+              <div className="p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {[
+                  { step: '01', title: 'Set Up Project', desc: 'Enter the project and client name. Optionally upload a PDF, DOCX, or image specification document.', icon: <Upload size={16} className="text-blue-500" /> },
+                  { step: '02', title: 'Generate Documents', desc: 'Click Generate on any card or use Generate All. Each document is created independently and can be regenerated.', icon: <FileText size={16} className="text-emerald-500" /> },
+                  { step: '03', title: 'Download & Share', desc: 'Download as PDF or copy to clipboard. Documents are formatted professionally and ready for construction teams.', icon: <Download size={16} className="text-amber-500" /> }
+                ].map(({ step, title, desc, icon }) => (
+                  <div key={step} className="flex gap-3">
+                    <div className="flex-shrink-0">
+                      <div className="w-8 h-8 rounded bg-slate-100 flex items-center justify-center">
+                        {icon}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-300 mb-0.5" style={{ fontFamily: 'JetBrains Mono, monospace' }}>{step}</div>
+                      <h4 className="text-sm font-semibold text-slate-700 mb-1" style={{ fontFamily: 'Barlow, sans-serif' }}>{title}</h4>
+                      <p className="text-xs text-slate-400 leading-relaxed">{desc}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-100">
+                <p className="text-xs text-slate-400">
+                  <strong className="text-slate-500">Supported files:</strong> PDF, DOCX, JPG, PNG, WebP (max 20MB) &nbsp;&middot;&nbsp;
+                  <strong className="text-slate-500">Model:</strong> Claude API (backend) &nbsp;&middot;&nbsp;
+                  <strong className="text-slate-500">Output:</strong> Formatted HTML with PDF download
+                </p>
+              </div>
+            </div>
+          )}
+
+        </div>
+      </main>
+    </div>
+  );
+}
